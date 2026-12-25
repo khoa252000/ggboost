@@ -19,6 +19,13 @@ pub type PResult<T> = Result<T, String>;
 pub const PLAN_HIGH: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
 pub const PLAN_ULTIMATE_TEMPLATE: &str = "e9a42b02-d5df-448d-aa00-03f14749eb61";
 
+/// Process tho: chi ten + PID, lay ma khong mo handle.
+#[derive(Debug, Clone)]
+pub struct RawProc {
+    pub pid: u32,
+    pub name: String,
+}
+
 /// Gia tri registry Game DVR truoc khi boost (None = khong ton tai)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GameDvrState {

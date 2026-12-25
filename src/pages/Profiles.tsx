@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, AppConfig, errText, PowerMode, ProcInfo, Profile } from "../api";
+import { api, AppConfig, errText, PowerMode, ProcInfo, Profile, ServiceInfo } from "../api";
 
 interface Props {
   cfg: AppConfig;
@@ -13,28 +13,15 @@ const POWER: { v: PowerMode; label: string }[] = [
   { v: "ultimate", label: "Ultimate Performance" },
 ];
 
-const SERVICE_HINTS: Record<string, string> = {
-  wuauserv: "Windows Update",
-  BITS: "Tải nền (BITS)",
-  WSearch: "Windows Search (index file)",
-  SysMain: "SysMain / Superfetch",
-  DiagTrack: "Telemetry",
-  DoSvc: "Delivery Optimization",
-  Spooler: "Máy in",
-  MapsBroker: "Bản đồ offline",
-  WerSvc: "Báo lỗi Windows",
-};
 
 function ListEditor({
   items,
   onChange,
   placeholder,
-  hints,
 }: {
   items: string[];
   onChange: (v: string[]) => void;
   placeholder: string;
-  hints?: Record<string, string>;
 }) {
   const [val, setVal] = useState("");
   const add = () => {
@@ -46,9 +33,8 @@ function ListEditor({
     <div className="list-editor">
       <div className="chips">
         {items.map((i) => (
-          <span key={i} className="chip" title={hints?.[i]}>
+          <span key={i} className="chip">
             {i}
-            {hints?.[i] && <small> · {hints[i]}</small>}
             <button onClick={() => onChange(items.filter((x) => x !== i))}>×</button>
           </span>
         ))}
@@ -71,6 +57,7 @@ export default function Profiles({ cfg, saveCfg, notify }: Props) {
   const [selId, setSelId] = useState(cfg.active_profile);
   const [procs, setProcs] = useState<ProcInfo[] | null>(null);
   const [filter, setFilter] = useState("");
+  const [services, setServices] = useState<ServiceInfo[]>([]);
 
   const sel = cfg.profiles.find((p) => p.id === selId) ?? cfg.profiles[0];
 
@@ -85,7 +72,19 @@ export default function Profiles({ cfg, saveCfg, notify }: Props) {
 
   useEffect(() => {
     loadProcs();
+    api.safeServices().then(setServices);
   }, []);
+
+  const hasService = (n: string) => sel.stop_services.some((x) => x.toLowerCase() === n.toLowerCase());
+  const toggleService = (n: string, on: boolean) =>
+    update({
+      stop_services: on
+        ? [...sel.stop_services, n]
+        : sel.stop_services.filter((x) => x.toLowerCase() !== n.toLowerCase()),
+    });
+  const unsafeServices = sel.stop_services.filter(
+    (x) => !services.some((s) => s.name.toLowerCase() === x.toLowerCase()),
+  );
 
   const visibleProcs = useMemo(
     () =>
@@ -105,6 +104,7 @@ export default function Profiles({ cfg, saveCfg, notify }: Props) {
 
   const removeProfile = () => {
     if (cfg.profiles.length <= 1) return notify("Cần giữ ít nhất 1 profile", true);
+    if (!confirm(`Xoá profile "${sel.name}"?`)) return;
     const rest = cfg.profiles.filter((p) => p.id !== sel.id);
     saveCfg({
       ...cfg,
@@ -134,11 +134,19 @@ export default function Profiles({ cfg, saveCfg, notify }: Props) {
         <div>
           <label className="field">
             Tên profile
-            <input value={sel.name} onChange={(e) => update({ name: e.target.value })} />
+            <input
+              key={`name-${sel.id}`}
+              defaultValue={sel.name}
+              onBlur={(e) => update({ name: e.target.value.trim() || "Profile không tên" })}
+            />
           </label>
           <label className="field">
             Mô tả
-            <input value={sel.description} onChange={(e) => update({ description: e.target.value })} />
+            <input
+              key={`desc-${sel.id}`}
+              defaultValue={sel.description}
+              onBlur={(e) => update({ description: e.target.value })}
+            />
           </label>
           <label className="field">
             Power plan
@@ -156,8 +164,11 @@ export default function Profiles({ cfg, saveCfg, notify }: Props) {
               type="number"
               min={1}
               max={30}
-              value={sel.graceful_timeout_secs}
-              onChange={(e) => update({ graceful_timeout_secs: Number(e.target.value) || 1 })}
+              key={`t-${sel.id}`}
+              defaultValue={sel.graceful_timeout_secs}
+              onBlur={(e) =>
+                update({ graceful_timeout_secs: Math.min(30, Math.max(1, Math.round(Number(e.target.value) || 5))) })
+              }
             />
           </label>
         </div>
@@ -218,7 +229,14 @@ export default function Profiles({ cfg, saveCfg, notify }: Props) {
             <tbody>
               {visibleProcs.map((p) => (
                 <tr key={p.name}>
-                  <td title={p.exe ?? ""}>{p.name}</td>
+                  <td title={p.exe ?? ""}>
+                    {p.name}
+                    {p.soft_only && (
+                      <span className="tag" title="Có thể có file chưa lưu: chỉ đóng như bấm nút X, không buộc tắt">
+                        chỉ đóng nhẹ
+                      </span>
+                    )}
+                  </td>
                   <td>{p.memory_mb} MB</td>
                   <td>{p.count}</td>
                   <td>
@@ -235,20 +253,34 @@ export default function Profiles({ cfg, saveCfg, notify }: Props) {
             </tbody>
           </table>
           <small className="muted">
-            App hệ thống, Riot Client và Vanguard bị ẩn khỏi danh sách và không bao giờ bị đóng.
+            App hệ thống, Riot Client, Vanguard, bộ gõ tiếng Việt và phần mềm diệt virus bị ẩn khỏi danh sách và
+            không bao giờ bị đóng. App có nhãn "chỉ đóng nhẹ" sẽ được giữ lại nếu còn file chưa lưu.
           </small>
         </div>
       </section>
 
       <section className="panel">
         <h3>Service Windows tạm dừng ({sel.stop_services.length})</h3>
-        <ListEditor
-          items={sel.stop_services}
-          onChange={(v) => update({ stop_services: v })}
-          placeholder="Tên service, vd: wuauserv"
-          hints={SERVICE_HINTS}
-        />
-        <small className="muted">Các service sẽ được bật lại khi tắt Boost.</small>
+        <div className="service-grid">
+          {services.map((sv) => (
+            <label key={sv.name}>
+              <input type="checkbox" checked={hasService(sv.name)} onChange={(e) => toggleService(sv.name, e.target.checked)} />
+              <span>
+                <b>{sv.label}</b>
+                <small className="muted"> {sv.name}</small>
+              </span>
+            </label>
+          ))}
+        </div>
+        {unsafeServices.length > 0 && (
+          <p className="bad">
+            Sẽ bị bỏ qua vì không nằm trong danh sách an toàn: {unsafeServices.join(", ")}{" "}
+            <button className="small" onClick={() => update({ stop_services: sel.stop_services.filter((x) => !unsafeServices.includes(x)) })}>
+              Gỡ
+            </button>
+          </p>
+        )}
+        <small className="muted">Chỉ các service an toàn mới được dừng. Tất cả sẽ được bật lại khi tắt Boost.</small>
       </section>
     </div>
   );

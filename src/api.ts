@@ -70,6 +70,7 @@ export interface Status {
   elevated: boolean;
   client_running: boolean;
   game_running: boolean;
+  auto_suppressed: boolean;
   is_windows: boolean;
 }
 
@@ -88,6 +89,12 @@ export interface ProcInfo {
   memory_mb: number;
   count: number;
   protected: boolean;
+  soft_only: boolean;
+}
+
+export interface ServiceInfo {
+  name: string;
+  label: string;
 }
 
 export interface SessionRecord {
@@ -112,6 +119,10 @@ export const api = {
   sessions: () => invoke<SessionRecord[]>("get_sessions"),
   clearSessions: () => invoke<void>("clear_sessions"),
   relaunchAdmin: () => invoke<void>("relaunch_admin"),
+  safeServices: () => invoke<ServiceInfo[]>("safe_services"),
+  pauseHotkey: () => invoke<void>("pause_hotkey"),
+  resumeHotkey: () => invoke<void>("resume_hotkey"),
+  openLogDir: () => invoke<void>("open_log_dir"),
   onStatus: (cb: (s: Status) => void): Promise<UnlistenFn> =>
     listen<Status>("status", (e) => cb(e.payload)),
 };

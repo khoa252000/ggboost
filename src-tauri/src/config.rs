@@ -53,7 +53,7 @@ pub struct AppConfig {
     pub trigger: Trigger,
     /// Mo lai cac app da dong sau khi ket thuc boost
     pub relaunch_apps: bool,
-    /// Dat CPU priority High cho game qua registry IFEO (an toan voi Vanguard)
+    /// Dat CPU priority AboveNormal cho game qua registry IFEO (Windows tu ap dung, khong cham process)
     pub game_priority_high: bool,
     /// Khoi dong cung Windows (Task Scheduler, quyen cao nhat)
     pub start_with_windows: bool,
@@ -102,14 +102,9 @@ const BALANCED_APPS: &[&str] = &[
     "vmmem.exe",
     "Postman.exe",
     "slack.exe",
-    "WINWORD.EXE",
-    "EXCEL.EXE",
-    "POWERPNT.EXE",
-    "Photoshop.exe",
-    "Figma.exe",
 ];
 
-/// Trinh duyet, chat, IDE - dong het
+/// Trinh duyet, chat, IDE. IDE chi duoc dong lich su (xem engine::SOFT_CLOSE_ONLY).
 const HARDCORE_APPS: &[&str] = &[
     "chrome.exe",
     "msedge.exe",
@@ -150,19 +145,19 @@ impl Default for AppConfig {
             Profile {
                 id: "balanced".into(),
                 name: "Cân bằng".into(),
-                description: "Thêm app dev/văn phòng, dừng service nền, dọn RAM standby.".into(),
+                description: "Thêm app dev, dừng service nền (Update, Search, Telemetry).".into(),
                 close_apps: balanced,
                 stop_services: s(&["wuauserv", "BITS", "WSearch", "SysMain", "DiagTrack", "DoSvc"]),
                 power_mode: PowerMode::Ultimate,
                 disable_game_dvr: true,
-                purge_standby_memory: true,
+                purge_standby_memory: false,
                 flush_dns: true,
                 graceful_timeout_secs: 5,
             },
             Profile {
                 id: "hardcore".into(),
                 name: "Hardcore".into(),
-                description: "Đóng cả trình duyệt, Zalo, Telegram, IDE. Tối đa tài nguyên cho game.".into(),
+                description: "Đóng cả trình duyệt, Zalo, Telegram. IDE chỉ được đóng nếu đã lưu.".into(),
                 close_apps: hardcore,
                 stop_services: s(&[
                     "wuauserv", "BITS", "WSearch", "SysMain", "DiagTrack", "DoSvc", "Spooler",
@@ -178,9 +173,9 @@ impl Default for AppConfig {
         Self {
             active_profile: "balanced".into(),
             profiles,
-            trigger: Trigger::OnClient,
+            trigger: Trigger::Manual,
             relaunch_apps: true,
-            game_priority_high: true,
+            game_priority_high: false,
             start_with_windows: false,
             start_minimized: true,
             notifications: true,
