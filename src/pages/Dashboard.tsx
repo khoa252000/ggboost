@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, AppConfig, errText, Stats, Status } from "../api";
+import { api, AppConfig, errText, ProcInfo, Stats, Status } from "../api";
 
 interface Props {
   status: Status;
@@ -24,21 +24,37 @@ function pingClass(p: number | null) {
 
 export default function Dashboard({ status, cfg, saveCfg, notify }: Props) {
   const [stats, setStats] = useState<Stats | null>(null);
+  const [procs, setProcs] = useState<ProcInfo[]>([]);
   const [, tick] = useState(0);
 
+  // Poll noi tiep (khong chong nhau), tam dung khi cua so bi an xuong tray
   useEffect(() => {
     let alive = true;
-    const load = () => api.stats().then((s) => alive && setStats(s));
-    load();
-    const id = setInterval(() => {
-      load();
-      tick((x) => x + 1);
-    }, 2000);
+    let timer: number | undefined;
+    const loop = async () => {
+      if (!document.hidden) {
+        try {
+          const s = await api.stats();
+          if (alive) setStats(s);
+        } catch {
+          /* bo qua */
+        }
+        tick((x) => x + 1);
+      }
+      if (alive) timer = window.setTimeout(loop, 2000);
+    };
+    loop();
     return () => {
       alive = false;
-      clearInterval(id);
+      clearTimeout(timer);
     };
   }, []);
+
+  // Xem truoc app se bi dong voi profile dang chon
+  useEffect(() => {
+    if (status.boosting) return;
+    api.processes().then(setProcs).catch(() => setProcs([]));
+  }, [status.boosting, cfg.active_profile]);
 
   const onToggle = async () => {
     try {
@@ -52,6 +68,12 @@ export default function Dashboard({ status, cfg, saveCfg, notify }: Props) {
   const active = cfg.profiles.find((p) => p.id === cfg.active_profile);
   const ramPct = stats ? Math.round((stats.ram_used_mb / Math.max(stats.ram_total_mb, 1)) * 100) : 0;
   const snap = status.snapshot;
+
+  const willClose = procs.filter((p) =>
+    active?.close_apps.some((a) => a.toLowerCase() === p.name.toLowerCase()),
+  );
+  const willCloseMb = willClose.reduce((n, p) => n + p.memory_mb, 0);
+  const softOpen = willClose.filter((p) => p.soft_only);
 
   const gameLabel = status.game_running
     ? "Đang trong trận"
@@ -81,9 +103,32 @@ export default function Dashboard({ status, cfg, saveCfg, notify }: Props) {
               {snap.ram_freed_mb} MB RAM
             </p>
           ) : (
-            <p>
-              Profile hiện tại: <b>{active?.name}</b> — {active?.description}
-            </p>
+            <>
+              <p>
+                Profile hiện tại: <b>{active?.name}</b> — {active?.description}
+              </p>
+              <p className="preview">
+                {willClose.length === 0 ? (
+                  "Không có app nào trong danh sách đang chạy."
+                ) : (
+                  <>
+                    Sẽ đóng <b>{willClose.length} app</b> (~{(willCloseMb / 1024).toFixed(1)} GB RAM):{" "}
+                    {willClose
+                      .slice(0, 6)
+                      .map((p) => p.name.replace(/\.exe$/i, ""))
+                      .join(", ")}
+                    {willClose.length > 6 && "…"}
+                  </>
+                )}
+                {active && active.stop_services.length > 0 && <> · dừng tối đa {active.stop_services.length} service</>}
+              </p>
+              {softOpen.length > 0 && (
+                <p className="warn-text">
+                  ⚠ Hãy lưu công việc trong {softOpen.map((p) => p.name.replace(/\.exe$/i, "")).join(", ")} — app còn
+                  file chưa lưu sẽ được giữ lại.
+                </p>
+              )}
+            </>
           )}
           <div className="profile-switch">
             {cfg.profiles.map((p) => (
@@ -91,6 +136,7 @@ export default function Dashboard({ status, cfg, saveCfg, notify }: Props) {
                 key={p.id}
                 className={p.id === cfg.active_profile ? "active" : ""}
                 disabled={status.boosting}
+                title={status.boosting ? "Tắt Boost để đổi profile" : undefined}
                 onClick={() => saveCfg({ ...cfg, active_profile: p.id })}
               >
                 {p.name}
@@ -101,6 +147,9 @@ export default function Dashboard({ status, cfg, saveCfg, notify }: Props) {
             Phím tắt: <kbd>{cfg.hotkey.replace("CommandOrControl", "Ctrl")}</kbd> · Tự động:{" "}
             {cfg.trigger === "manual" ? "tắt" : cfg.trigger === "on_client" ? "khi mở client" : "khi vào trận"}
           </small>
+          {status.auto_suppressed && (
+            <p className="warn-text">Bạn vừa tắt Boost: app sẽ không tự bật lại cho tới khi thoát hẳn LoL.</p>
+          )}
         </div>
       </section>
 

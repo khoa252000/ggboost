@@ -3,19 +3,31 @@
 //! - Moi thay doi deu ghi lai gia tri cu de khoi phuc.
 //! - Lenh he thong chay an cua so (CREATE_NO_WINDOW).
 
-use super::{find_all_guids, find_guid, GameDvrState, PResult};
+use super::{find_all_guids, find_guid, GameDvrState, PResult, RawProc};
 use std::ffi::{c_void, OsStr};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 use windows_service::service::{ServiceAccess, ServiceState};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
-use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, LUID};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, BOOL, ERROR_NOT_ALL_ASSIGNED, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LUID,
+    WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    TerminateProcess, WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
 use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
@@ -79,15 +91,127 @@ fn enable_privilege(name: &str) -> PResult<()> {
             Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
         };
         let ok = AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut());
+        // AdjustTokenPrivileges tra ve thanh cong ca khi khong cap duoc -> phai xem GetLastError
+        let last = GetLastError();
         CloseHandle(token);
-        if ok == 0 {
-            return Err(format!("Khong bat duoc {name} (can quyen Admin)"));
+        if ok == 0 || last == ERROR_NOT_ALL_ASSIGNED {
+            return Err(format!("Không bật được quyền {name} (cần chạy GG Boost với quyền Admin)"));
         }
     }
     Ok(())
 }
 
-// ---------------------------------------------------------------- process / cua so
+// ---------------------------------------------------------------- liet ke process
+// Dung Toolhelp32: chi doc ten + PID tu snapshot cua kernel, KHONG mo handle toi process nao.
+// Nho vay watcher co the theo doi game ma khong bao gio cham vao League of Legends.exe / Vanguard.
+
+fn wide_to_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+pub fn enum_processes() -> Vec<RawProc> {
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return out;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut e) != 0 {
+            loop {
+                out.push(RawProc { pid: e.th32ProcessID, name: wide_to_string(&e.szExeFile) });
+                if Process32NextW(snap, &mut e) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
+fn session_of(pid: u32) -> Option<u32> {
+    let mut sid: u32 = 0;
+    if unsafe { ProcessIdToSessionId(pid, &mut sid) } != 0 {
+        Some(sid)
+    } else {
+        None
+    }
+}
+
+/// Process co thuoc phien dang nhap hien tai khong (khong dong app cua user khac).
+pub fn in_current_session(pid: u32) -> bool {
+    match (session_of(pid), session_of(unsafe { GetCurrentProcessId() })) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Handle toi MOT process can dong. Chi mo sau khi da loc ten + danh sach bao ve.
+/// Quyen toi thieu: doc duong dan exe, cho, va tat. Khong co quyen doc bo nho.
+pub struct ProcHandle {
+    h: HANDLE,
+    pub pid: u32,
+}
+
+unsafe impl Send for ProcHandle {}
+
+impl Drop for ProcHandle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.h);
+        }
+    }
+}
+
+impl ProcHandle {
+    pub fn open(pid: u32, terminate: bool) -> Option<Self> {
+        let mut access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        if terminate {
+            access |= PROCESS_TERMINATE;
+        }
+        let h = unsafe { OpenProcess(access, 0, pid) };
+        if h.is_null() {
+            None
+        } else {
+            Some(Self { h, pid })
+        }
+    }
+
+    pub fn exe_path(&self) -> Option<String> {
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(self.h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size) };
+        if ok != 0 {
+            Some(String::from_utf16_lossy(&buf[..size as usize]))
+        } else {
+            None
+        }
+    }
+
+    pub fn memory_mb(&self) -> u64 {
+        let mut c: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        if unsafe { K32GetProcessMemoryInfo(self.h, &mut c, c.cb) } != 0 {
+            (c.WorkingSetSize / 1024 / 1024) as u64
+        } else {
+            0
+        }
+    }
+
+    /// Van con chay? Dung handle da giu nen khong bi nham khi PID bi tai su dung.
+    pub fn is_alive(&self) -> bool {
+        unsafe { WaitForSingleObject(self.h, 0) == WAIT_TIMEOUT }
+    }
+
+    pub fn terminate(&self) -> bool {
+        unsafe { TerminateProcess(self.h, 1) != 0 }
+    }
+}
+
+// ---------------------------------------------------------------- cua so
 
 struct EnumCtx<'a> {
     pids: &'a [u32],
@@ -164,17 +288,36 @@ pub fn service_is_running(name: &str) -> PResult<bool> {
     Ok(st.current_state == ServiceState::Running)
 }
 
+fn wait_state(svc: &windows_service::service::Service, leave: ServiceState, secs: u64) -> Option<ServiceState> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        let st = svc.query_status().ok()?.current_state;
+        if st != leave || std::time::Instant::now() >= deadline {
+            return Some(st);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// Dung service va CHO toi khi Stopped (toi da 10s).
 pub fn service_stop(name: &str) -> PResult<()> {
     let svc = open_service(name, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?;
-    svc.stop().map(|_| ()).map_err(|e| format!("Dung {name}: {e}"))
+    svc.stop().map_err(|e| format!("Dừng {name}: {e}"))?;
+    match wait_state(&svc, ServiceState::StopPending, 10) {
+        Some(ServiceState::Stopped) => Ok(()),
+        Some(s) => Err(format!("{name} chưa dừng hẳn sau 10 giây ({s:?})")),
+        None => Err(format!("Không đọc được trạng thái {name}")),
+    }
 }
 
 pub fn service_start(name: &str) -> PResult<()> {
     let svc = open_service(name, ServiceAccess::START | ServiceAccess::QUERY_STATUS)?;
-    if svc.query_status().map(|s| s.current_state == ServiceState::Running).unwrap_or(false) {
-        return Ok(());
+    // Neu dang StopPending thi cho dung xong moi bat lai
+    match wait_state(&svc, ServiceState::StopPending, 10) {
+        Some(ServiceState::Running) | Some(ServiceState::StartPending) => return Ok(()),
+        _ => {}
     }
-    svc.start(&[] as &[&OsStr]).map_err(|e| format!("Bat lai {name}: {e}"))
+    svc.start(&[] as &[&OsStr]).map_err(|e| format!("Bật lại {name}: {e}"))
 }
 
 // ---------------------------------------------------------------- Game DVR
@@ -228,20 +371,13 @@ fn ifeo_path(exe: &str) -> String {
     format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{exe}\PerfOptions")
 }
 
-pub fn ifeo_priority_get(exe: &str) -> PResult<bool> {
-    Ok(RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey(ifeo_path(exe))
-        .ok()
-        .and_then(|k| k.get_value::<u32, _>("CpuPriorityClass").ok())
-        == Some(3))
-}
-
 pub fn ifeo_priority_set(exe: &str, enabled: bool) -> PResult<()> {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let path = ifeo_path(exe);
     if enabled {
         let (key, _) = hklm.create_subkey(&path).map_err(|e| format!("IFEO: {e} (can Admin)"))?;
-        key.set_value("CpuPriorityClass", &3u32).map_err(|e| e.to_string())
+        // 6 = AboveNormal: du uu tien ma khong gianh CPU cua audio/Discord/input nhu High (3)
+        key.set_value("CpuPriorityClass", &6u32).map_err(|e| e.to_string())
     } else {
         match hklm.delete_subkey_all(&path) {
             Ok(_) => Ok(()),
@@ -320,7 +456,7 @@ pub fn autostart_set(enabled: bool) -> PResult<()> {
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>5</Priority>
   </Settings>
   <Actions Context="Author">
     <Exec><Command>{cmd}</Command><Arguments>--minimized</Arguments></Exec>
@@ -334,8 +470,21 @@ pub fn autostart_set(enabled: bool) -> PResult<()> {
     for u in xml.encode_utf16() {
         bytes.extend_from_slice(&u.to_le_bytes());
     }
-    let tmp = std::env::temp_dir().join("ggboost_task.xml");
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    // Ten file ngau nhien + create_new: tranh bi tien trinh khac trao file truoc khi schtasks doc
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("ggboost_task_{}_{nonce}.xml", std::process::id()));
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        f.write_all(&bytes).map_err(|e| e.to_string())?;
+    }
     let res = run("schtasks", &["/Create", "/TN", TASK_NAME, "/XML", &tmp.to_string_lossy(), "/F"]);
     let _ = std::fs::remove_file(&tmp);
     res.map(|_| ())

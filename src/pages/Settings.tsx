@@ -17,27 +17,49 @@ const TRIGGERS: { v: Trigger; label: string; hint: string }[] = [
 /** Bat to hop phim tu ban phim -> chuoi accelerator cua Tauri */
 function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const [rec, setRec] = useState(false);
+  const [hint, setHint] = useState("");
   return (
-    <input
-      readOnly
-      className={rec ? "recording" : ""}
-      value={rec ? "Nhấn tổ hợp phím…" : value.replace("CommandOrControl", "Ctrl")}
-      onFocus={() => setRec(true)}
-      onBlur={() => setRec(false)}
-      onKeyDown={(e) => {
-        e.preventDefault();
-        if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
-        if (e.key === "Escape") return (e.target as HTMLInputElement).blur();
-        const parts: string[] = [];
-        if (e.ctrlKey) parts.push("CommandOrControl");
-        if (e.altKey) parts.push("Alt");
-        if (e.shiftKey) parts.push("Shift");
-        if (parts.length === 0) return;
-        const key = e.code.startsWith("Key") ? e.code.slice(3) : e.code.startsWith("Digit") ? e.code.slice(5) : e.code;
-        onChange([...parts, key].join("+"));
-        (e.target as HTMLInputElement).blur();
-      }}
-    />
+    <>
+      <div className="row">
+        <input
+          readOnly
+          className={rec ? "recording" : ""}
+          value={rec ? "Nhấn tổ hợp phím…" : value ? value.replace("CommandOrControl", "Ctrl") : "Không dùng"}
+          // Tam bo phim tat cu khi dang ghi, neu khong bam lai to hop cu se bat Boost
+          onFocus={() => {
+            setRec(true);
+            setHint("");
+            api.pauseHotkey();
+          }}
+          onBlur={() => {
+            setRec(false);
+            api.resumeHotkey().catch((e) => setHint(errText(e)));
+          }}
+          onKeyDown={(e) => {
+            e.preventDefault();
+            if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
+            if (e.key === "Escape") return (e.target as HTMLInputElement).blur();
+            const parts: string[] = [];
+            if (e.ctrlKey) parts.push("CommandOrControl");
+            if (e.altKey) parts.push("Alt");
+            if (e.shiftKey) parts.push("Shift");
+            if (parts.length === 0 || (parts.length === 1 && parts[0] === "Shift")) {
+              setHint("Cần kèm Ctrl hoặc Alt, ví dụ Ctrl+Alt+B");
+              return;
+            }
+            const key = e.code.startsWith("Key") ? e.code.slice(3) : e.code.startsWith("Digit") ? e.code.slice(5) : e.code;
+            onChange([...parts, key].join("+"));
+            (e.target as HTMLInputElement).blur();
+          }}
+        />
+        {value && (
+          <button className="ghost" onClick={() => onChange("")}>
+            Xoá
+          </button>
+        )}
+      </div>
+      {hint && <small className="bad">{hint}</small>}
+    </>
   );
 }
 
@@ -71,7 +93,7 @@ export default function Settings({ cfg, saveCfg, notify, onReset }: Props) {
               checked={cfg.game_priority_high}
               onChange={(e) => set("game_priority_high", e.target.checked)}
             />
-            Ưu tiên CPU cao cho game (qua registry, an toàn với Vanguard)
+            Ưu tiên CPU cho game ở mức Above Normal (Windows tự áp dụng, không chạm vào game)
           </label>
           <label>
             <input
@@ -113,6 +135,7 @@ export default function Settings({ cfg, saveCfg, notify, onReset }: Props) {
         <button
           className="danger"
           onClick={() =>
+            confirm("Đưa toàn bộ profile và cài đặt về mặc định?") &&
             api
               .resetConfig()
               .then((c) => {
@@ -126,12 +149,20 @@ export default function Settings({ cfg, saveCfg, notify, onReset }: Props) {
         </button>
       </section>
 
+      <section className="panel">
+        <h3>Nhật ký</h3>
+        <p className="muted">Khi gặp lỗi, mở thư mục log và gửi file ggboost.log để được hỗ trợ.</p>
+        <button onClick={() => api.openLogDir().catch((e) => notify(errText(e), true))}>Mở thư mục log</button>
+      </section>
+
       <section className="panel about">
         <h3>An toàn</h3>
         <ul>
           <li>GG Boost không đọc, ghi hay can thiệp vào tiến trình game, Riot Client hoặc Vanguard.</li>
           <li>Mọi thay đổi được lưu snapshot; nếu app hoặc máy tắt đột ngột, lần mở sau sẽ tự khôi phục.</li>
-          <li>Tiến trình hệ thống Windows và Windows Defender nằm trong danh sách bảo vệ, không bao giờ bị đóng.</li>
+          <li>Word, Excel, Photoshop, IDE… chỉ được đóng như bấm nút X — nếu còn file chưa lưu, app được giữ lại.</li>
+          <li>Chỉ dừng các service Windows nằm trong danh sách an toàn.</li>
+          <li>Tiến trình hệ thống, bộ gõ tiếng Việt, phần mềm diệt virus và driver nằm trong danh sách bảo vệ, không bao giờ bị đóng.</li>
         </ul>
       </section>
     </div>

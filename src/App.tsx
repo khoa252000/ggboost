@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, AppConfig, errText, Status } from "./api";
 import Dashboard from "./pages/Dashboard";
 import Profiles from "./pages/Profiles";
@@ -32,20 +32,25 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4500);
+    const t = setTimeout(() => setToast(null), toast.error ? 10000 : 4500);
     return () => clearTimeout(t);
   }, [toast]);
 
   const notify = (text: string, error = false) => setToast({ text, error });
 
-  const saveCfg = async (next: AppConfig) => {
+  // Luu tuan tu: moi lan luu xep hang sau lan truoc, tranh hai lan luu nhanh ghi de nhau
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const saveCfg = (next: AppConfig) => {
     setCfg(next);
-    try {
-      const warnings = await api.saveConfig(next);
-      if (warnings.length) notify(warnings.join("\n"), true);
-    } catch (e) {
-      notify(errText(e), true);
-    }
+    saveQueue.current = saveQueue.current.then(async () => {
+      try {
+        const warnings = await api.saveConfig(next);
+        if (warnings.length) notify(warnings.join("\n"), true);
+      } catch (e) {
+        notify(errText(e), true);
+        api.config().then(setCfg);
+      }
+    });
   };
 
   if (!status || !cfg) return <div className="loading">Đang tải…</div>;
@@ -87,13 +92,20 @@ export default function App() {
 
         {tab === "dashboard" && <Dashboard status={status} cfg={cfg} saveCfg={saveCfg} notify={notify} />}
         {tab === "profiles" && <Profiles cfg={cfg} saveCfg={saveCfg} notify={notify} />}
-        {tab === "history" && <History />}
+        {tab === "history" && <History status={status} />}
         {tab === "settings" && (
           <Settings cfg={cfg} saveCfg={saveCfg} notify={notify} onReset={(c) => setCfg(c)} />
         )}
       </main>
 
-      {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.text}</div>}
+      {toast && (
+        <div className={`toast ${toast.error ? "error" : ""}`} role="status" aria-live="polite">
+          {toast.text}
+          <button className="toast-close" aria-label="Đóng" onClick={() => setToast(null)}>
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }

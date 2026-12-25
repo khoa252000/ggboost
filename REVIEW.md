@@ -3,6 +3,8 @@
 4 agent review độc lập, song song: **A** An toàn & Vanguard · **B** Rust/Win32 · **C** UX & giao diện · **D** Sản phẩm.
 Chưa sửa code. Các phát hiện trùng nhau giữa các agent đã được gộp; cột "Nguồn" ghi agent nào tìm ra.
 
+> **Cập nhật v0.1.1:** đã sửa C1–C5, S1–S10, S12, S15, S18 và một phần S13, S19, S20, S22–S27. Xem [CHANGELOG.md](CHANGELOG.md).
+
 ## Tóm tắt
 
 Phần kiến trúc (snapshot/restore, auto-trigger, danh sách bảo vệ) đúng hướng, nhưng **chưa nên phát hành** vì có 4 lỗi nghiêm trọng:

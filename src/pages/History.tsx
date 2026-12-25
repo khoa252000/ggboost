@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, SessionRecord } from "../api";
+import { api, SessionRecord, Status } from "../api";
 
 function fmt(iso: string) {
   return new Date(iso).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" });
@@ -9,12 +9,13 @@ function minutes(a: string, b: string) {
   return Math.max(0, Math.round((new Date(b).getTime() - new Date(a).getTime()) / 60000));
 }
 
-export default function History() {
+export default function History({ status }: { status: Status }) {
   const [rows, setRows] = useState<SessionRecord[]>([]);
 
+  // Tai lai moi khi trang thai Boost doi (phien moi vua ket thuc)
   useEffect(() => {
-    api.sessions().then(setRows);
-  }, []);
+    api.sessions().then(setRows).catch(() => setRows([]));
+  }, [status.boosting]);
 
   const totalMin = rows.reduce((s, r) => s + minutes(r.started_at, r.ended_at), 0);
   const avgRam = rows.length ? Math.round(rows.reduce((s, r) => s + r.ram_freed_mb, 0) / rows.length) : 0;
@@ -42,7 +43,9 @@ export default function History() {
           {rows.length > 0 && (
             <button
               className="ghost"
-              onClick={() => api.clearSessions().then(() => setRows([]))}
+              onClick={() => {
+                if (confirm("Xoá toàn bộ lịch sử Boost?")) api.clearSessions().then(() => setRows([]));
+              }}
             >
               Xoá lịch sử
             </button>
